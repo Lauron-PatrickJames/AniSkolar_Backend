@@ -39,6 +39,8 @@ Express 5 and MongoDB (Mongoose 9), deployed on Render
   staff with Clerk accounts. The backend checks the Clerk session with
   `@clerk/express`.
 - Students are stored in MongoDB and linked by `clerkId`.
+- Students must agree to the Data Privacy Act notice first; the version and
+  date are saved in `Student.privacyConsents` (`data/privacyNotice.js`).
 - Staff are set up in Clerk public metadata (see "Offices and roles").
 - Mutating requests from browsers must come from `FRONTEND_ORIGINS`, and
   `/api` is rate limited (`middleware/rateLimit.js`).

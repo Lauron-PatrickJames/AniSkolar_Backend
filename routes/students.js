@@ -13,6 +13,7 @@ const exclusivity = require('../utils/exclusivity');
 const { EXCLUSIVE_SCHOLARSHIP_ID, findHeldScholarships } = exclusivity;
 const { slotsFull: scholarSlotsFull } = require('../utils/collegeSlots');
 const { allScholarships } = require('../data/scholarships');
+const { PRIVACY_NOTICE_VERSION } = require('../data/privacyNotice');
 
 const ALLOWED_EMAIL_DOMAIN = '@dlsud.edu.ph';
 
@@ -67,11 +68,19 @@ function missingCore(data) {
   return missing.length ? `Please fill in: ${missing.map(f => CORE_LABELS[f]).join(', ')}.` : null;
 }
 
-// The student as the portal gets it: the record plus its completion,
-// computed now (never stored, so it can't go stale).
+// Data Privacy Act consent. The page sends the version of the notice it
+// showed; agreeing to an older one doesn't count, so a page opened before
+// the notice changed has to load the new one. Returns a message or null.
+const consentError = version => (version === PRIVACY_NOTICE_VERSION ? null
+  : 'Read and agree to the data privacy notice first. If you already did, reload the page to see the latest one.');
+const hasConsented = student => (student.privacyConsents ?? []).some(c => c.version === PRIVACY_NOTICE_VERSION);
+
+// The student as the portal gets it: the record plus its completion and
+// whether they still have to agree to the current privacy notice, computed
+// now (never stored, so it can't go stale).
 function withCompletion(student, extra = {}) {
   const plain = { ...(typeof student.toObject === 'function' ? student.toObject() : student), ...extra };
-  return { ...plain, completion: computeProfileCompletion(plain) };
+  return { ...plain, completion: computeProfileCompletion(plain), privacyConsentNeeded: !hasConsented(plain) };
 }
 
 const TEXT_LIMIT = 200;
@@ -476,6 +485,10 @@ router.post('/complete-profile', async (req, res) => {
       }
     }
 
+    // Nothing is stored about a student before they agree.
+    const notAgreed = consentError(req.body.privacyConsentVersion);
+    if (notAgreed) return res.status(400).json({ error: notAgreed });
+
     const { data, error } = sanitizeProfileFields(req.body);
     if (error) {
       return res.status(400).json({ error });
@@ -503,6 +516,7 @@ router.post('/complete-profile', async (req, res) => {
       email: primaryEmail.toLowerCase(),
       avatarUrl: clerkUser.imageUrl || undefined,
       ...data,
+      privacyConsents: [{ version: PRIVACY_NOTICE_VERSION, acceptedAt: new Date() }],
     });
     applyGuardianLinks(student);
     await student.save();
@@ -570,6 +584,30 @@ router.patch('/me', async (req, res) => {
   } catch (err) {
     console.error('Update profile error:', err);
     res.status(500).json({ error: 'Failed to update profile.' });
+  }
+});
+
+// POST /api/students/me/privacy-consent  { version }
+// A student who already has a record agrees to the current privacy notice
+// (new students agree as part of complete-profile).
+router.post('/me/privacy-consent', async (req, res) => {
+  try {
+    const { userId } = getAuth(req);
+    if (!userId) return res.status(401).json({ error: 'Not authenticated.' });
+    const student = await findLinkedStudent(userId, () => Student.findOne({ clerkId: userId }));
+    if (!student) return res.status(404).json({ error: 'Complete your profile first.' });
+
+    const notAgreed = consentError(req.body?.version);
+    if (notAgreed) return res.status(400).json({ error: notAgreed });
+    // Agreeing twice (two tabs) keeps the first date.
+    if (!hasConsented(student)) {
+      student.privacyConsents.push({ version: PRIVACY_NOTICE_VERSION, acceptedAt: new Date() });
+      await student.save();
+    }
+    res.json({ student: withCompletion(student) });
+  } catch (err) {
+    console.error('Privacy consent error:', err);
+    res.status(500).json({ error: 'Failed to save your agreement.' });
   }
 });
 

@@ -41,6 +41,14 @@ const studentSchema = new mongoose.Schema({
     // required hours instead of the AdSO's (routes/dutyHours.js).
     // Never set from a request.
     dutyAnyDate: Boolean,
+    // Every time the student agreed to the Data Privacy Act notice: which
+    // version (data/privacyNotice.js) and when. Kept as a record of consent,
+    // so earlier versions stay when a new one is agreed to.
+    privacyConsents: [{
+        _id: false,
+        version: { type: String, required: true },
+        acceptedAt: { type: Date, required: true },
+    }],
     // Full display name, composed from the parts below.
     name: { type: String, required: true },
     // Name parts, kept separately and never split from `name`: first and

@@ -7,6 +7,7 @@ const { users, clerkUser, query, app, call } = require('./helpers');
 const Student = require('../models/Student');
 const Application = require('../models/Application');
 const ApplicationDraft = require('../models/ApplicationDraft');
+const { PRIVACY_NOTICE_VERSION } = require('../data/privacyNotice');
 const { computeProfileCompletion } = require('../utils/profileCompletion');
 
 const CORE = { studentNumber: '202399001', programCode: 'BSIT', yearLevel: '2nd Year', gpa: 3.25 };
@@ -60,18 +61,72 @@ describe('onboarding (POST /api/students/complete-profile)', () => {
   });
 
   test('saves with only the core, and reports what’s left', async () => {
-    const res = await call(a, 'POST', '/api/students/complete-profile', { user: 'n1', body: { studentNumber: '202399001', programCode: 'BSIT', yearLevel: '2nd Year', gpa: '3.25' } });
+    const res = await call(a, 'POST', '/api/students/complete-profile', { user: 'n1', body: { studentNumber: '202399001', programCode: 'BSIT', yearLevel: '2nd Year', gpa: '3.25', privacyConsentVersion: PRIVACY_NOTICE_VERSION } });
     assert.equal(res.status, 201, res.body.error);
     assert.equal(saved.studentNumber, '202399001');
     assert.equal(res.body.student.completion.coreComplete, true);
     assert.equal(res.body.student.completion.complete, false);
     assert.equal(saved.identityConfirmedAt, undefined, 'identity not confirmed yet');
+    assert.equal(saved.privacyConsents[0].version, PRIVACY_NOTICE_VERSION);
+    assert.ok(saved.privacyConsents[0].acceptedAt instanceof Date);
+    assert.equal(res.body.student.privacyConsentNeeded, false);
+  });
+
+  test('stores nothing without agreeing to the current privacy notice', async () => {
+    for (const privacyConsentVersion of [undefined, true, '2020-01-01']) {
+      const res = await call(a, 'POST', '/api/students/complete-profile', { user: 'n1', body: { studentNumber: '202399001', programCode: 'BSIT', yearLevel: '2nd Year', gpa: '3.25', privacyConsentVersion } });
+      assert.equal(res.status, 400);
+      assert.match(res.body.error, /privacy notice/);
+    }
+    assert.equal(saved, undefined);
   });
 
   test('refuses without the year level', async () => {
-    const res = await call(a, 'POST', '/api/students/complete-profile', { user: 'n1', body: { studentNumber: '202399001', programCode: 'BSIT', gpa: '3.25' } });
+    const res = await call(a, 'POST', '/api/students/complete-profile', { user: 'n1', body: { studentNumber: '202399001', programCode: 'BSIT', gpa: '3.25', privacyConsentVersion: PRIVACY_NOTICE_VERSION } });
     assert.equal(res.status, 400);
     assert.match(res.body.error, /year level/);
+  });
+});
+
+describe('POST /api/students/me/privacy-consent', () => {
+  const a = app(require('../routes/students'), '/api/students');
+  const URL = '/api/students/me/privacy-consent';
+  let doc;
+  beforeEach(() => {
+    users.u1 = clerkUser('juan@dlsud.edu.ph');
+    doc = new Student({ clerkId: 'u1', email: 'juan@dlsud.edu.ph', name: 'Juan Dela Cruz', firstName: 'Juan', lastName: 'Dela Cruz', ...CORE });
+    doc.save = async function save() { return this; };
+    Student.findOne = () => query(doc);
+  });
+
+  test('a student from before the notice is asked, agrees once, and isn’t asked again', async () => {
+    assert.equal((await call(a, 'GET', '/api/students/me', { user: 'u1' })).body.student.privacyConsentNeeded, true);
+    const res = await call(a, 'POST', URL, { user: 'u1', body: { version: PRIVACY_NOTICE_VERSION } });
+    assert.equal(res.status, 200, res.body.error);
+    assert.equal(res.body.student.privacyConsentNeeded, false);
+    const first = doc.privacyConsents[0].acceptedAt;
+    await call(a, 'POST', URL, { user: 'u1', body: { version: PRIVACY_NOTICE_VERSION } });
+    assert.equal(doc.privacyConsents.length, 1);
+    assert.equal(doc.privacyConsents[0].acceptedAt, first);
+  });
+
+  test('an older agreement is kept, and the new notice is asked', async () => {
+    doc.privacyConsents.push({ version: '2020-01-01', acceptedAt: new Date('2020-01-01') });
+    assert.equal((await call(a, 'GET', '/api/students/me', { user: 'u1' })).body.student.privacyConsentNeeded, true);
+    await call(a, 'POST', URL, { user: 'u1', body: { version: PRIVACY_NOTICE_VERSION } });
+    assert.deepEqual(doc.privacyConsents.map(c => c.version), ['2020-01-01', PRIVACY_NOTICE_VERSION]);
+  });
+
+  test('refuses an old version, and signed-out visitors', async () => {
+    assert.equal((await call(a, 'POST', URL, { user: 'u1', body: { version: '2020-01-01' } })).status, 400);
+    assert.equal((await call(a, 'POST', URL, { user: 'u1' })).status, 400);
+    assert.equal((await call(a, 'POST', URL, { body: { version: PRIVACY_NOTICE_VERSION } })).status, 401);
+    assert.equal(doc.privacyConsents.length, 0);
+  });
+
+  test('a profile edit can’t set it', async () => {
+    await call(a, 'PATCH', '/api/students/me', { user: 'u1', body: { section: 'BIT21', privacyConsents: [{ version: PRIVACY_NOTICE_VERSION, acceptedAt: new Date() }] } });
+    assert.equal(doc.privacyConsents.length, 0);
   });
 });
 
