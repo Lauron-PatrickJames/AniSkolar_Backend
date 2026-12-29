@@ -1,32 +1,78 @@
 # AniSkolar Backend
 
-Backend API for AniSkolar (Scholarship Management Portal), built with Express + MongoDB (Mongoose).
+Backend API for AniSkolar, the DLSU-D scholarship portal. Built with
+Express 5 and MongoDB (Mongoose 9), deployed on Render
+(`aniskolar-api.onrender.com`, see `render.yaml`).
 
-## Current Auth Model
+## What it does
 
-AniSkolar now uses **Clerk** for authentication:
+- **Applications:** students apply for scholarships with their documents;
+  offices review, approve, reject or ask for revisions. Every status change
+  is kept in the application's history.
+- **Approval chain:** the AdSO's own scholarships go Associate → Head →
+  Director (`utils/approvalChain.js`). Scholars the AdSO adds by hand enter
+  the chain at the adder's role.
+- **Scholarships without an application:** members-only offices (SDO, ROTC,
+  Vicissitude, Heraldo Filipino) and the Academic Scholarship (from the
+  Registrar's list) add their scholars directly, one at a time or by
+  uploading a list (up to 500 rows).
+- **Renewals:** scholars renew each term; a scholarship that isn't renewed
+  ends (`endReason: 'Not Renewed'`), and with it renewals and duty hours.
+- **Duty hours (SFAG):** scholars log duties in the office the AdSO assigns;
+  that office's head confirms or flags them, and unconfirmed duties are
+  removed after 48 hours unless the head is on leave (`utils/dutyExpiry.js`).
+  Credited events, attendance sheets and the head's evaluation are here too.
+- **Messages:** student ↔ office conversations with attachments, unsend
+  within 24 hours, and automatic welcome, away and FAQ replies
+  (`utils/autoReplies.js`).
+- **Announcements:** published in AniSkolar, emailed to students and
+  cross-posted to the AdSO Facebook Page (see below).
+- **Emails:** Azure Communication Services, sent through an outbox with rate
+  limits (`utils/outbox.js`); reminders and summaries on the Automation page.
+- **Reports:** Excel exports, statistics, the FSE report, and ZIPs of
+  application documents.
+- **Trash:** deleted records can be restored for 30 days (`utils/trash.js`).
 
-- Frontend signs users in via Clerk.
-- Backend validates Clerk sessions using `@clerk/express`.
-- Student profile data is stored in MongoDB and linked by `clerkId`.
+## Auth
 
-## Active API Routes
+- Clerk signs everyone in: students with Microsoft SSO (school email),
+  staff with Clerk accounts. The backend checks the Clerk session with
+  `@clerk/express`.
+- Students are stored in MongoDB and linked by `clerkId`.
+- Staff are set up in Clerk public metadata (see "Offices and roles").
+- Mutating requests from browsers must come from `FRONTEND_ORIGINS`, and
+  `/api` is rate limited (`middleware/rateLimit.js`).
 
-Mounted in [server.js](D:/AniSkolar/AniSkolar_Backend/server.js):
+## API routes
 
-- `GET /` (health check)
-- `/api/students`
-- `/api/applications`
-- `/api/application-drafts` (saved-for-later grant application drafts)
-- `/api/announcements` (managing announcements is AdSO-only; `GET /api/announcements/feed` is the public published feed)
-- `/api/scholarships` (scholarship status and details; reading is public, editing via `PATCH /api/scholarships/:id` is AdSO-only; `GET /api/scholarships/admin` adds application counts)
+Mounted in `server.js`:
+
+| Route | What it's for |
+|---|---|
+| `GET /`, `/api/health` | Health checks (Render pings `/`) |
+| `/api/students` | Student profile, held scholarships; the AdSO's student list |
+| `/api/applications` | Applying, reviewing, approval chain, direct awards, exports, documents |
+| `/api/application-drafts` | Saved-for-later application drafts |
+| `/api/scholarships` | Scholarship details and status (reading is public; editing is per office) |
+| `/api/renewals` | Renewal periods, scholars' renewals and the office's decisions |
+| `/api/duty-hours` | Scholars' duty logs, offices and slots, events and attendance, head confirmations |
+| `/api/office` | Office heads: their scholars' duties, evaluations, leave |
+| `/api/messages` | Conversations, attachments, automatic replies |
+| `/api/reply-templates` | Saved quick replies for staff |
+| `/api/announcements`, `/api/admin/announcements` | Announcements (public feed at `/api/announcements/feed`; managing is AdSO-only) |
+| `/api/automation` | Scheduled reminders and summaries |
+| `/api/fse` | FSE report |
+| `/api/documents` | ZIP downloads of application documents |
+| `/api/trash` | Deleted records and restoring them |
 
 ## Requirements
 
-- Node.js (LTS recommended)
+- Node.js 24 (`engines` in `package.json`)
 - npm
-- MongoDB Atlas (or local MongoDB)
-- Clerk project (publishable + secret keys)
+- MongoDB Atlas (or a local MongoDB)
+- A Clerk project
+- Optional: Azure Storage account (files), Azure Communication Services
+  (email), Sentry, a Facebook Page
 
 ## Setup
 
@@ -35,24 +81,37 @@ cd AniSkolar_Backend
 npm install
 ```
 
-Create `.env` from `.env.example`, then set:
+Copy `.env.example` to `.env` (never commit it) and fill in the settings.
+`.env.example` explains each one.
 
-- `MONGODB_URI`
-- `PORT` (optional, default `5000`)
-- `CLERK_PUBLISHABLE_KEY`
-- `CLERK_SECRET_KEY`
-- `FRONTEND_ORIGINS` (comma-separated, e.g. `http://localhost:3000`)
-- `AZURE_STORAGE_CONNECTION_STRING`, `AZURE_STORAGE_CONTAINER` (optional; see "File storage")
+| Setting | Needed | What it's for |
+|---|---|---|
+| `MONGODB_URI` | Yes | MongoDB connection string |
+| `MONGODB_DB` | No | Another database on the same cluster (e.g. for testing) |
+| `PORT` | No | Default `5000` |
+| `CLERK_PUBLISHABLE_KEY`, `CLERK_SECRET_KEY` | Yes | Clerk keys |
+| `FRONTEND_ORIGINS` | Yes | Allowed frontend origins, comma-separated (e.g. `http://localhost:3000`) |
+| `APP_URL` | No | Frontend address used in email links |
+| `AZURE_STORAGE_CONNECTION_STRING`, `AZURE_STORAGE_CONTAINER` | Production | File storage (see "File storage") |
+| `ACS_EMAIL_CONNECTION_STRING`, `ACS_EMAIL_SENDER` | No | Email; leave empty to turn emails off |
+| `EMAIL_REPLY_TO`, `EMAIL_SIGNATURE` | No | Where replies go; signature under emails (lines separated by `\|`) |
+| `ADSO_NOTIFY_EMAIL` | No | Where the AdSO is emailed about new student messages |
+| `ANNOUNCEMENT_EMAIL_BATCHES_PER_MINUTE`, `EMAIL_SENDS_PER_MINUTE` | No | Email rate limits |
+| `FB_PAGE_ID`, `FB_PAGE_ACCESS_TOKEN`, `FB_GRAPH_VERSION` | No | Facebook cross-posting (see below) |
+| `SENTRY_DSN`, `SENTRY_ENVIRONMENT` | No | Error reporting; leave empty locally |
+| `SFAG_OPEN_ALL_YEAR` | No | Demos and testing only: open the SFAG outside June and July. Leave empty in production |
 
 ## File storage
 
-Uploaded documents and announcement images go to **Azure Blob Storage**
-when `AZURE_STORAGE_CONNECTION_STRING` is set, in a private container
-(`AZURE_STORAGE_CONTAINER`, default `aniskolar-files`, created on first
-use). Without it they're stored in MongoDB GridFS, which is fine for local
-development but fills the free Atlas tier quickly. Files are only ever
-served through the API's access checks (`utils/gridfs.js`); reads fall back
-to GridFS for files not moved yet.
+Uploaded documents, attendance sheets, message attachments and announcement
+images go to **Azure Blob Storage** when `AZURE_STORAGE_CONNECTION_STRING`
+is set, in a private container (`AZURE_STORAGE_CONTAINER`, default
+`aniskolar-files`, created on first use). Production uses Azure.
+
+Without it (local development) files are stored in MongoDB GridFS instead.
+Either way, files are only served through the API's access checks
+(`utils/gridfs.js`): a student gets only their own files, staff only files
+their office handles. Reads try Azure first, then GridFS.
 
 Moving existing files from MongoDB to Azure (same ids, so nothing else changes):
 
@@ -75,34 +134,66 @@ Backend default URL:
 http://localhost:5000
 ```
 
+## Tests
+
+```bash
+npm test         # node --test test/
+```
+
+About 250 tests in `test/`. They mock Mongoose and Clerk
+(`test/helpers.js`), so they need no database or network.
+
 ## Project Structure
 
 ```text
 AniSkolar_Backend/
-├── data/
-├── middleware/
-├── models/
-├── routes/
-├── utils/
-├── server.js
-└── test-connection.js
+├── data/          # scholarships, offices, programs, requirements, office forms
+├── middleware/    # auth (students, admins, office heads), uploads, rate limits
+├── models/        # Mongoose models
+├── routes/        # API routes (see "API routes")
+├── scripts/       # one-off maintenance scripts (file move, name fixes, demo seed)
+├── services/      # Facebook Graph API
+├── test/          # node --test
+├── utils/         # approval chain, renewals, duty hours, emails, storage, …
+├── instrument.js  # Sentry setup (loaded first)
+├── render.yaml    # Render Blueprint
+└── server.js
 ```
 
-## Scholarship Offices
+## Offices and roles
 
-Each scholarship in `data/scholarships.js` belongs to an office (`LSO` = AdSO, `POLCA`, `ALUMNI`), and each application stores that office. Every admin account needs an `office` in its Clerk public metadata. An admin without one (or with any other value) is refused.
+Each scholarship in `data/scholarships.js` belongs to an office, listed in
+`data/offices.js`:
+
+- the **AdSO** (Admissions and Scholarship Office), stored as `LSO` (its code
+  before the rename);
+- partner offices: **POLCA** and the **Alumni Office**;
+- members-only offices: **SDO**, **ROTC**, **Vicissitude**, **Heraldo
+  Filipino**;
+- student governments: the **USG** and the college student governments.
+
+Every staff account needs `role` and `office` in its Clerk public metadata.
+An admin without an office, or with an unknown one, is refused (403).
 
 | Clerk public metadata | Sees |
 |---|---|
-| `{ "role": "admin", "office": "ADSO" }` | The Admissions and Scholarship Office (AdSO): its own applications (SFAG, Entrance) plus whatever POLCA and Alumni have sent over |
-| `{ "role": "admin", "office": "POLCA" }` | Only POLCA applications |
-| `{ "role": "admin", "office": "ALUMNI" }` | Only Alumni Association applications |
+| `{ "role": "admin", "office": "ADSO" }` | The AdSO: its own scholarships, plus every other office's approved scholars (read-only) |
+| `{ "role": "admin", "office": "ADSO", "adsoRole": "associate" }` | The same, at a step of the approval chain: `associate`, `head` or `director` |
+| `{ "role": "admin", "office": "POLCA" }` (or `SDO`, `USG`, …) | Only that office's scholarships and applications |
 
-Applications store the AdSO as the office code `LSO` (its code before the rename), so no data migration is needed.
+When a POLCA or Alumni admin **approves** an application, it's sent to the
+AdSO automatically. Applications the office hasn't approved stay with the
+office. The office's decision stands, but the AdSO can override it; the
+dashboard labels overrides, and once the AdSO overrides, the office can no
+longer change that application's status or note.
 
-When a POLCA or Alumni admin **approves** an application, it's sent to the AdSO automatically — there's no manual send, so approved students reach the AdSO with no delay. Applications the office hasn't approved (under evaluation, needs revision, rejected) stay with the office. The office's decision stands, but the AdSO can override it; the dashboard labels overrides, and once the AdSO overrides, the office can no longer change that application's status or note.
+**Office heads** (heads of the offices where SFAG scholars render duty) need
+no metadata: the AdSO lists each duty office and its head's email in Duty
+hours → Offices, and that account gets the office head portal
+(`middleware/requireOfficeHead.js`).
 
-After deploying, tag existing applications with their office once:
+After deploying to an old database, tag existing applications with their
+office once:
 
 ```bash
 node backfillApplicationOffice.js --dry-run
@@ -159,8 +250,8 @@ AniSkolar is the source of truth for announcements; it pushes them to the AdSO F
 - The admin dashboard will then report that the Page token needs renewing.
 - To fix it, repeat steps 3–7, then click **Retry** on any failed announcements.
 
-## Notes
+## Monitoring
 
-- Application documents are stored in MongoDB GridFS.
-- The backend includes origin checks for mutating requests via `FRONTEND_ORIGINS`.
-- For full system flow, see [architecture-overview.md](D:/AniSkolar/docs/architecture-overview.md).
+Errors are reported to Sentry when `SENTRY_DSN` is set (`instrument.js`).
+Personal data is scrubbed from reports before they're sent
+(`utils/sentryScrub.js`).
